@@ -50,6 +50,32 @@ static void RotateQuarterTurn(const uint8_t *src, uint8_t *dst)
 
 #endif /* PANEL_MOUNTED_ROTATED */
 
+// Rewrite only the lines whose content changed since the last write. A line
+// that is the same is still stepped through by the gate clock, but without
+// shifting its data in or pulsing GEN, so its pixel memory keeps what it
+// holds. A face that changes only its seconds then costs a few dozen lines a
+// second instead of all 240 - the write is busy-waited at full core speed with
+// the scheduler locked, so its length is the cost. Set to 0 to always clock
+// every line, as before.
+#define LCD_PARTIAL_UPDATE      1
+
+#if LCD_PARTIAL_UPDATE
+
+// Above the pragma for the same reason as the rotation: plain memory work.
+// FNV-1a over 32-bit words. A collision leaves one line stale until it
+// changes again or the periodic full write below repaints it.
+static uint32_t HashLine(const uint8_t *line, int32_t bytes)
+{
+    const uint32_t *w = reinterpret_cast<const uint32_t *>(line);
+    uint32_t h = 2166136261u;
+    for (int32_t i = 0; i < bytes / 4; i++) {
+        h = (h ^ w[i]) * 16777619u;
+    }
+    return h;
+}
+
+#endif /* LCD_PARTIAL_UPDATE */
+
 // Don't optimize this file. It must work pricisely as written
 #pragma GCC push_options
 #pragma GCC optimize ("O0")
@@ -242,6 +268,10 @@ bool LS012B7DD06A::enable()
     }
 
     if (mIsOn == false) {
+#if LCD_PARTIAL_UPDATE
+        // What the panel holds after being off is not known: write it all.
+        mLineHashValid = false;
+#endif
         __HAL_LPTIM_RESET_COUNTER(&mLptimFRP);
         __HAL_LPTIM_RESET_COUNTER(&mLptimXFRP);
 
@@ -352,6 +382,30 @@ void LS012B7DD06A::write(const uint8_t *pBuf)
     pBuf = sRotationBuffer;
 #endif
 
+#if LCD_PARTIAL_UPDATE
+    // Which lines differ from what the panel holds. Everything is written when
+    // the panel has just been (re)enabled, and every kFullWriteEvery writes as
+    // a guard against a hash collision or a disturbed line.
+    const bool full = !mLineHashValid || (mWritesSinceFull >= kFullWriteEvery);
+    bool anyChanged = full;
+    for (int16_t i = 0; i < skHeight; i++) {
+        const uint32_t h = HashLine(pBuf + i * skWidth, skWidth);
+        mLineChanged[i] = full || (h != mLineHash[i]);
+        anyChanged |= mLineChanged[i];
+        mLineHash[i] = h;
+    }
+    mLineHashValid = true;
+    mWritesSinceFull = full ? 0 : static_cast<uint16_t>(mWritesSinceFull + 1);
+
+    // Same picture as on the panel: nothing to clock.
+    if (!anyChanged) {
+        return;
+    }
+#define LINE_CHANGED(i)     (mLineChanged[(i)])
+#else
+#define LINE_CHANGED(i)     (true)
+#endif
+
     DISPLAY_GPIO_CRITICAL_START();
 
     // Start frame
@@ -364,24 +418,42 @@ void LS012B7DD06A::write(const uint8_t *pBuf)
 
     // Write line 1
     GCK_0();	// GCK=2
-    write_xSB(pBuf, skWidth, true); 	// min tlwGCK (68.89 us)
+    if (LINE_CHANGED(0)) {
+        write_xSB(pBuf, skWidth, true); 	// min tlwGCK (68.89 us)
+    } else {
+        DELAY_US(kSkipHalfUs);
+    }
 
     GSP_0();
     DELAY_US(11);	// tlsGSP (11 us)
 
     GCK_1();	// GCK=3
-    write_xSB(pBuf, skWidth, false);	// min thwGCK (68.89 us)
+    if (LINE_CHANGED(0)) {
+        write_xSB(pBuf, skWidth, false);	// min thwGCK (68.89 us)
+    } else {
+        DELAY_US(kSkipHalfUs);
+    }
 
     // Write lines 2 .. DISPLAY_HEIGHT
 	// Starting from 1 because the first line is already there
 	for (uint16_t i = 1; i < skHeight; i++) {
 		pBuf += skWidth;	// Next line
 
-		GCK_0();	// GCK=4...
-		write_xSB(pBuf, skWidth, true); 	// min tlwGCK (68.89 us)
-		GCK_1();	// GCK=5...
-		write_xSB(pBuf, skWidth, false);	// min thwGCK (68.89 us)
+		if (LINE_CHANGED(i)) {
+			GCK_0();	// GCK=4...
+			write_xSB(pBuf, skWidth, true); 	// min tlwGCK (68.89 us)
+			GCK_1();	// GCK=5...
+			write_xSB(pBuf, skWidth, false);	// min thwGCK (68.89 us)
+		} else {
+			// Step the gate past the line without shifting data or
+			// pulsing GEN: the line keeps its pixel memory.
+			GCK_0();
+			DELAY_US(kSkipHalfUs);
+			GCK_1();
+			DELAY_US(kSkipHalfUs);
+		}
 	}
+#undef LINE_CHANGED
 
 	GCK_0();	// GCK=482
 	DELAY_US(69);	// tlwGCK (68.89 us)
