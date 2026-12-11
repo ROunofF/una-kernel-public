@@ -21,6 +21,7 @@
 #include "System.hpp"
 #include "Crc/Crc32.hpp"
 #include "AppSurface.hpp"
+#include "Rtc.hpp"
 #include "HWButtons.hpp"
 #include "SDK/JSON/JsonStreamWriter.hpp"
 #include "SDK/Tools/FirmwareVersion.hpp"
@@ -847,11 +848,108 @@ App::Application* Manager::contains(const App::Application* ptr)
 
 
 
+namespace {
+/// Frame period at kFrameRate.
+constexpr uint32_t kGuiFastTickMs = 1000 / App::kFrameRate;
+/// Fast ticks without a frame before a clockface is paced down: half a second,
+/// so a face that redraws only its seconds settles at the slow pace.
+constexpr uint8_t kGuiIdleTicksBeforeSlow = 5;
+/// How far past the turn of the second the slow tick lands, so a face's own
+/// "second changed" message has arrived by then.
+constexpr uint32_t kGuiSecondMarginMs = 50;
+} // namespace
+
+uint32_t Manager::msToNextSecond()
+{
+    const uint32_t intoSecond = Driver::Rtc::GetInstance().getTimeMs() % 1000u;
+    return (1000u - intoSecond) + kGuiSecondMarginMs;
+}
+
+void Manager::armGuiTick(uint32_t ms)
+{
+    // The timer is periodic: restarting it sets when the next tick lands, and
+    // the fast pace simply keeps that period.
+    mGuiTickTimer.start(ms);
+}
+
+bool Manager::isOnlyClockfaceOnScreen()
+{
+    bool any = false;
+    for (auto &app : mApps) {
+        if (app.isGuiResumed()) {
+            if (!app.isType(App::Type::kClockface)) {
+                return false;
+            }
+            any = true;
+        }
+    }
+    return any;
+}
+
 void Manager::guiTickTimCb(void *arg)
 {
-    uint32_t timestamp = OS::GetTimeMs();
-    for (auto &app : mApps) {
-        app.dispatchFrameTick(timestamp);
+    // Frames the surface took since the previous tick: the answer to it.
+    const uint32_t generation = AppSurface::GetInstance().getGeneration();
+    const bool drew = (generation != mGuiTickGeneration);
+    mGuiTickGeneration = generation;
+
+    bool dispatch = true;
+
+    if (!isOnlyClockfaceOnScreen()) {
+        // An app in the foreground is being used: always full pace.
+        if (mGuiTickPhase.load() != GuiTickPhase::FAST) {
+            mGuiTickPhase = GuiTickPhase::FAST;
+            armGuiTick(kGuiFastTickMs);
+        }
+        mGuiIdleTicks = 0;
+    } else {
+        switch (mGuiTickPhase.load()) {
+        case GuiTickPhase::FAST:
+            mGuiIdleTicks = drew ? 0 : static_cast<uint8_t>(mGuiIdleTicks + 1);
+            if (mGuiIdleTicks >= kGuiIdleTicksBeforeSlow) {
+                LOG_DEBUG("Clockface idle: frame tick once a second\n");
+                mGuiTickPhase = GuiTickPhase::AT_SECOND;
+                armGuiTick(msToNextSecond());
+                dispatch = false;
+            }
+            break;
+
+        case GuiTickPhase::AT_SECOND:
+            mGuiTickPhase = GuiTickPhase::CHECK;
+            armGuiTick(kGuiFastTickMs);
+            break;
+
+        case GuiTickPhase::CHECK:
+            if (drew) {
+                // It drew for the second; one more tick tells a face that
+                // updates once (seconds) from one that has started moving.
+                mGuiTickPhase = GuiTickPhase::PROBE;
+            } else {
+                mGuiTickPhase = GuiTickPhase::AT_SECOND;
+                armGuiTick(msToNextSecond());
+                dispatch = false;
+            }
+            break;
+
+        case GuiTickPhase::PROBE:
+            if (drew) {
+                LOG_DEBUG("Clockface animating: frame tick at full rate\n");
+                mGuiTickPhase = GuiTickPhase::FAST;
+                mGuiIdleTicks = 0;
+            } else {
+                mGuiTickPhase = GuiTickPhase::AT_SECOND;
+                armGuiTick(msToNextSecond());
+                dispatch = false;
+            }
+            break;
+        }
+    }
+
+    if (dispatch) {
+        uint32_t timestamp = OS::GetTimeMs();
+        for (auto &app : mApps) {
+            app.dispatchFrameTick(timestamp);
+        }
     }
 
     if (!isGuiTimerRequired() && mGuiTickTimer.isRunning()) {
@@ -1009,10 +1107,14 @@ void Manager::onGuiResume(App::Application *app)
     if (app) {
         AppSurface::GetInstance().setOwner(app->getGuiPID());
 
+        // Back to full pace on every resume, so whatever comes forward
+        // draws straight away, a face being paced down included.
         if (!mGuiTickTimer.isRunning()) {
             LOG_DEBUG("Frame timer activated\n");
-            mGuiTickTimer.start(1000 / App::kFrameRate);
         }
+        mGuiTickPhase = GuiTickPhase::FAST;
+        mGuiIdleTicks = 0;
+        armGuiTick(kGuiFastTickMs);
     }
 
     if (mLifeCycleCb) {
