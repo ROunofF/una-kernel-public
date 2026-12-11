@@ -63,6 +63,12 @@ namespace Sensor
         }
 
         virtual void  sdcNewConnection(Sensor::Driver* driver) { (void) driver; };
+
+        /// The set of listeners changed without the driver starting or
+        /// stopping: one was added, or one of several went away. Called with
+        /// no driver lock but mConnMutex held, like sdcStart/sdcStop. Lets a
+        /// sensor that treats passive listeners differently re-decide.
+        virtual void  sdcListenersChanged(Sensor::Driver* driver) { (void) driver; };
         virtual const char* sdcGetDescription(Sensor::Driver* driver)       = 0;
     }; /* class ISensorDriverCtrl */
 
@@ -204,15 +210,25 @@ namespace Sensor
         bool tickDue();
 
         // ISensorDriver interface
+        /// @param passive The listener only wants what the source produces
+        ///                for other listeners. Every listener still starts
+        ///                and paces the driver as usual; it is the sensor
+        ///                that may choose to keep costly hardware off while
+        ///                all its listeners are passive (see
+        ///                getCountOfActiveListeners()).
         bool connect(SDK::Interface::ISensorDataListener* listener,
                      float                                period  = 0,
-                     uint32_t                             latency = 0);
+                     uint32_t                             latency = 0,
+                     bool                                 passive = false);
         void disconnect(SDK::Interface::ISensorDataListener* listener);
         SDK::Sensor::Type getType() const;
         Mode getMode() const;
         float getRefreshPeriod() const;
 
         uint32_t getCountOfListeners();
+
+        /// Listeners that did not connect as passive.
+        uint32_t getCountOfActiveListeners();
 
         Sensor::DataSample& getDataSample();
 

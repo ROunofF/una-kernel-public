@@ -72,6 +72,7 @@ namespace Sensor
         float       sdcGetMinPeriod(Sensor::Driver* driver)               override;
         const char* sdcGetDescription(Sensor::Driver* driver)             override;
         void        sdcNewConnection(Sensor::Driver* driver)              override;
+        void        sdcListenersChanged(Sensor::Driver* driver)           override;
 
     private:
         enum class OperateMode : uint8_t {
@@ -119,6 +120,14 @@ namespace Sensor
         // 5 s freshness window so a dropout invalidates HR within ~1 s.
         static constexpr uint32_t kHrTickMs = 1000;
 
+        // Passive HR (watch faces): while every HR listener is passive the
+        // optical PPG stays off and those listeners are fed the last reading
+        // the PPG took for someone else (the background HR bursts), for this
+        // long after it was taken. Covers the stationary burst period
+        // (Activity::Fsm, 5 min) with room to spare; older than that, the
+        // face is told there is no reading rather than shown a stale one.
+        static constexpr uint32_t kPassiveHoldMs = 10u * 60u * 1000u;
+
         // Optical PPG motion-compensation accelerometer feed. The PAH8316LS HR
         // algorithm requests recent accel windows via onAccRequest; this raw-
         // accel collection lives at the Body level (not inside a HR sub-sensor)
@@ -155,6 +164,17 @@ namespace Sensor
         // updateBodySensorMode (the chip-mode authority). Atomic so the two can
         // run on different threads without sharing mModeMutex with the arbiter.
         std::atomic<bool>              mExternalOnly { false };
+
+        // Optical PPG running (AUTO mode). Written by updateBodySensorMode,
+        // read by publishHr to decide whether passive listeners get the held
+        // reading.
+        std::atomic<bool>              mOpticalOn { false };
+
+        // Last valid optical reading, for passive listeners. Under mHrMutex.
+        uint8_t                        mHeldBpm { 0 };
+        uint8_t                        mHeldTrust { 0 };
+        uint32_t                       mHeldMs { 0 };
+        bool                           mHeldValid { false };
 
         // Serialises the chip-mode transition (mMode + PAH8316LS enable/disable
         // + tick lifecycle), which is driven from both sensor-client threads
