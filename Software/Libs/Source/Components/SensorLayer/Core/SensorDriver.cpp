@@ -224,7 +224,8 @@ void Sensor::Driver::deliverLocked(uint32_t stepUs)
  */
 bool Sensor::Driver::connect(SDK::Interface::ISensorDataListener* listener,
                              float                                newPeriod,
-                             uint32_t                             latency)
+                             uint32_t                             latency,
+                             bool                                 passive)
 {
     if (mMode == Mode::EVENT_BASED) {
         return connectEventBased(listener);
@@ -329,10 +330,12 @@ bool Sensor::Driver::connect(SDK::Interface::ISensorDataListener* listener,
 
             if (queue != mListeners.end()) {
                 queue->reinit(newPeriod, latency);
+                queue->setPassive(passive);
             }
         }
 
         applyLatency(listenersLatency());
+        mControl.sdcListenersChanged(this);
 
         return true;
     }
@@ -395,6 +398,7 @@ bool Sensor::Driver::connect(SDK::Interface::ISensorDataListener* listener,
                                     listener,
                                     newPeriod,
                                     latency);
+            mListeners.back().setPassive(passive);
 
             // In the same critical section as the take: reading the level
             // after the lock is dropped lets a disconnect give a node back
@@ -434,6 +438,9 @@ bool Sensor::Driver::connect(SDK::Interface::ISensorDataListener* listener,
     if (!first) {
         applyLatency(listenersLatency());
     }
+
+    // Also after a first listener: sdcStart() ran before it was in the list.
+    mControl.sdcListenersChanged(this);
 
     return true;
 }
@@ -625,6 +632,8 @@ void Sensor::Driver::disconnect(SDK::Interface::ISensorDataListener* listener)
     if (mMode == Mode::PERIODIC_BASED) {
         applyLatency(listenersLatency());
     }
+
+    mControl.sdcListenersChanged(this);
 }
 
 /**
@@ -924,6 +933,21 @@ float Sensor::Driver::getRefreshPeriod() const
  *
  * @return Current size of mListeners as uint32_t.
  */
+uint32_t Sensor::Driver::getCountOfActiveListeners()
+{
+    // Blocking, like the control-plane takes: a wrong answer here switches
+    // hardware on or off. Callers are control callbacks, which never hold it.
+    OS::MutexCS cs(mMutex);
+
+    uint32_t n = 0;
+    for (const auto& l : mListeners) {
+        if (!l.isPassive()) {
+            n++;
+        }
+    }
+    return n;
+}
+
 uint32_t Sensor::Driver::getCountOfListeners()
 {
     if (!mMutex.lock(2000)) {

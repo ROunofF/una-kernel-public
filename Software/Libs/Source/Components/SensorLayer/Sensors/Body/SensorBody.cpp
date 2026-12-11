@@ -98,6 +98,15 @@ void Body::sdcNewConnection(Sensor::Driver* driver)
     return getSubSensor(driver)->newConnection();
 }
 
+void Body::sdcListenersChanged(Sensor::Driver* driver)
+{
+    // A passive listener joining or leaving, or an active one joining a
+    // driver passive ones already hold, changes whether the PPG must run.
+    if (driver == &mHeartRate.getDriver() || driver == &mHeartRateEx.getDriver()) {
+        updateBodySensorMode();
+    }
+}
+
 uint8_t Body::getActiveCount()
 {
     uint8_t summa = 0;
@@ -138,7 +147,13 @@ void Body::updateBodySensorMode()
     // HR is "consumed" if either the 2-field HEART_RATE or the multi-source
     // HEART_RATE_EX has a subscriber.
     const bool hrConsumed = mHeartRate.isActive() || mHeartRateEx.isActive();
-    const bool opticalHrWanted = hrConsumed && !mExternalOnly.load();
+    // Only listeners that did not connect as passive switch the PPG on.
+    // Counted from the drivers, which call back here (sdcListenersChanged)
+    // whenever the set of listeners changes, not only on the first and last.
+    const bool hrWantedActively =
+            (mHeartRate.getDriver().getCountOfActiveListeners() +
+             mHeartRateEx.getDriver().getCountOfActiveListeners()) > 0;
+    const bool opticalHrWanted = hrConsumed && hrWantedActively && !mExternalOnly.load();
 
     Sensor::Body::OperateMode newMode;
     if (opticalHrWanted) {
@@ -168,6 +183,7 @@ void Body::updateBodySensorMode()
     }
 
     mMode = newMode;
+    mOpticalOn.store(mMode == Body::OperateMode::AUTO);
 
     switch (mMode) {
     case Body::OperateMode::AUTO:
@@ -284,6 +300,23 @@ void Body::publishHr(uint32_t nowMs)
         arbBpm   = ex.arbitrated.bpm;
         arbTrust = ex.arbitrated.trust;
         arbSrc   = ex.arbitrated.source;
+    }
+
+    // Remember the last optical reading the PPG produced, and hand it to the
+    // passive listeners while the PPG is off. Only while it is off: with it on,
+    // every listener - the activity FSM included, which judges the freshness
+    // of what it gets - sees exactly what the PPG says, as before. Off the
+    // wrist, or past kPassiveHoldMs, there is no reading.
+    if (arbSrc == HrSource::Optical) {
+        mHeldBpm   = arbBpm;
+        mHeldTrust = arbTrust;
+        mHeldMs    = nowMs;
+        mHeldValid = true;
+    }
+    if (arbSrc == HrSource::None && !mOpticalOn.load() && !mExternalOnly.load() &&
+            touched && mHeldValid && (nowMs - mHeldMs) <= kPassiveHoldMs) {
+        arbBpm   = mHeldBpm;
+        arbTrust = mHeldTrust;
     }
 
     const uint8_t optBpm   = (touched && ex.optical.valid) ? ex.optical.bpm   : 0;

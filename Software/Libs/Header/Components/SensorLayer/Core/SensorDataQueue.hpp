@@ -76,6 +76,11 @@ namespace Sensor
         float    getPeriod() const;
         uint32_t getLatency() const;
 
+        /// A passive listener takes what the source produces for others but
+        /// does not by itself ask the source to run. See Driver::connect().
+        void setPassive(bool passive) { mPassive = passive; }
+        bool isPassive() const { return mPassive; }
+
         static constexpr uint16_t kMaxCapacity = 500;
 
         /**
@@ -136,6 +141,7 @@ namespace Sensor
         uint16_t                             mCapacity;
         float                                mPeriod;
         uint32_t                             mLatency;
+        bool                                 mPassive { false };
         Sensor::SampleRateAdapter            mSRA;
     };
 
