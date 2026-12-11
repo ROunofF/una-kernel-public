@@ -20,6 +20,11 @@
 namespace Ble
 {
 
+namespace {
+/// BlueNRG-2 PA level in high-power mode: 5 = +2 dBm (see init()).
+constexpr uint8_t kTxPaLevel = 5;
+} // namespace
+
 CoreBlueNRG *CoreBlueNRG::pInstance;
 
 CoreBlueNRG::CoreBlueNRG()
@@ -201,8 +206,13 @@ bool CoreBlueNRG::enable()
     }
     LOG_INFO("Version: HW %X, FW %X\n", hwVersion, fwVersion);
 
-    // Set the TX power. Can be from 0 to 7 (7 = 8.0 dBm - default)
-    status = una_ble_hal_set_tx_power_level(1, 7);
+    // Set the TX power. High-power mode, PA level 0..7 =
+    // -14, -11, -8, -5, -2, +2, +4, +8 dBm.
+    // +2 dBm rather than the +8 dBm maximum: the phone is on the same person,
+    // and each transmit burst costs roughly 2/3 of what it does at +8 dBm.
+    // The link has margin to spare at wrist-to-pocket range; raise this one
+    // step at a time if field reports show drop-outs.
+    status = una_ble_hal_set_tx_power_level(1, kTxPaLevel);
     if (status != UNA_BLE_STATUS_SUCCESS) {
         LOG_ERROR("una_ble_hal_set_tx_power_level() failed [0x%02X]\n", status);
         goto exit;
