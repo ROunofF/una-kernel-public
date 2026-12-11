@@ -142,6 +142,24 @@ private:
     // LCD is on
     bool mIsOn { };
 
+    /// Partial update (LCD_PARTIAL_UPDATE in the .cpp): a hash of each line as
+    /// last written, and which lines this write has to clock in.
+    uint32_t mLineHash[skHeight] { };
+    bool     mLineChanged[skHeight] { };
+    bool     mLineHashValid { };
+    uint16_t mWritesSinceFull { };
+
+    /// A full write every this many, to repaint anything a hash collision or
+    /// a disturbed line left behind. About once a minute for a face that
+    /// shows seconds.
+    static constexpr uint16_t kFullWriteEvery = 60;
+
+    /// Gate clock half period for a line that is skipped. Its data is not
+    /// shifted and GEN is not pulsed, so only the gate shift register has to
+    /// follow. If a panel shows artifacts on skipped lines, raise this towards
+    /// the 69 us a written line takes.
+    static constexpr uint32_t kSkipHalfUs = 5;
+
     // Timers for driving Liquid crystal
     LPTIM_HandleTypeDef mLptimFRP { };
     LPTIM_HandleTypeDef mLptimXFRP { };
