@@ -145,6 +145,14 @@ public:
     }
 
     /**
+     * @brief   Frames taken so far. Changes each time write() accepts one.
+     */
+    uint32_t getGeneration() const
+    {
+        return mGeneration.load();
+    }
+
+    /**
      * @brief   Panel resolution, for an app asking what it draws on.
      * @param   width: Panel width.
      * @param   height: Panel height.
