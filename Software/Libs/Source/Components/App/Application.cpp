@@ -1945,7 +1945,17 @@ void AppInstance::slMsgHandler(SDK::MessageBase* msg)
                 listener = nullptr;
             }
 
-            if (driver && listener && driver->connect(listener, req->period, req->latency)) {
+            // A watch face showing heart rate only wants a number to put on
+            // screen, and it is on screen nearly all day: subscribing it the
+            // ordinary way would keep the optical sensor lit for as long as
+            // the face is loaded. Connected passive, it gets the readings the
+            // background heart-rate checks already take.
+            const bool passive = (driver != nullptr) &&
+                    (App::TypeFromFlags(mInfo.flags) == App::Type::kClockface) &&
+                    (driver->getType() == SDK::Sensor::Type::HEART_RATE ||
+                     driver->getType() == SDK::Sensor::Type::HEART_RATE_EX);
+
+            if (driver && listener && driver->connect(listener, req->period, req->latency, passive)) {
                 mMessageMgr.signalCompletion(msg, SDK::MessageResult::SUCCESS);
             } else {
                 mMessageMgr.signalCompletion(msg, SDK::MessageResult::FAIL);
