@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <memory>
+#include <atomic>
 
 #include "App/MessageManager.hpp"
 #include "App/Application.hpp"
@@ -152,6 +153,22 @@ private:
     /// GUI Frame tick timer
     OS::Timer<Manager> mGuiTickTimer;
 
+    /// Frame tick pacing for clockfaces. A face spends almost all of its time
+    /// showing a still picture, and ticking it at kFrameRate wakes the system
+    /// out of STOP2 ten times a second for nothing. Once a face stops drawing
+    /// it is ticked once a second, just after the second turns; a tick it
+    /// answers with a frame gets one follow-up tick, and if that is answered
+    /// too the face is animating and goes back to kFrameRate.
+    enum class GuiTickPhase : uint8_t {
+        FAST,           ///< kFrameRate, counting ticks without a frame
+        AT_SECOND,      ///< next tick is the one just after the second turns
+        CHECK,          ///< a tick at the second went out; did it draw?
+        PROBE,          ///< a follow-up tick went out; did that draw too?
+    };
+    std::atomic<GuiTickPhase> mGuiTickPhase { GuiTickPhase::FAST };
+    uint8_t  mGuiIdleTicks { 0 };
+    uint32_t mGuiTickGeneration { 0 };
+
     /// GLANCE Frame tick timer
     OS::Timer<Manager> mGlanceTickTimer;
 
@@ -188,6 +205,16 @@ private:
 
     bool isGuiTimerRequired();
     bool isGlanceTimerRequired();
+
+    /// True when everything on screen is a clockface: the only case the frame
+    /// tick is paced down (see guiTickTimCb()).
+    bool isOnlyClockfaceOnScreen();
+
+    /// Delay from now to just after the next wall-clock second turns.
+    static uint32_t msToNextSecond();
+
+    /// Restart the frame tick timer so its next tick is @p ms from now.
+    void armGuiTick(uint32_t ms);
 
     // LifeCycleCallback
     virtual void onSrvStart(App::Application *app) override;
