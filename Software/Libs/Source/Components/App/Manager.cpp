@@ -48,6 +48,7 @@ Manager::Manager()
     mAppLifecycleMutex.init("AppLifecycle");
     mWidgetMutex.init("Widget");
     mGuiTickTimer.init("AppGuiTick", this, &App::Manager::guiTickTimCb, true, this);
+    App::DualAppComm::setPeerToGuiHook(&Manager::onPeerMessageToGui);
     mGlanceTickTimer.init("AppGlanceTick", this, &App::Manager::glanceTickTimCb, true, this);
     HWButtons::GetInstance().attachCallback(this);
 }
@@ -886,6 +887,18 @@ bool Manager::isOnlyClockfaceOnScreen()
     return any;
 }
 
+void Manager::onPeerMessageToGui()
+{
+    // Only from the slow pace's wait for the second. FAST, CHECK and PROBE
+    // tick within kGuiFastTickMs anyway, and DRAIN already has one coming,
+    // which also keeps a chatty service to at most kFrameRate ticks.
+    Manager& self = GetInstance();
+    GuiTickPhase expected = GuiTickPhase::AT_SECOND;
+    if (self.mGuiTickPhase.compare_exchange_strong(expected, GuiTickPhase::DRAIN)) {
+        self.armGuiTick(kGuiFastTickMs);
+    }
+}
+
 void Manager::guiTickTimCb(void *arg)
 {
     // Frames the surface took since the previous tick: the answer to it.
@@ -929,6 +942,14 @@ void Manager::guiTickTimCb(void *arg)
                 armGuiTick(msToNextSecond());
                 dispatch = false;
             }
+            break;
+
+        case GuiTickPhase::DRAIN:
+            // Deliver the waiting message(s); the frame this draws for them
+            // is not a sign of animation, so go straight back to waiting
+            // for the second.
+            mGuiTickPhase = GuiTickPhase::AT_SECOND;
+            armGuiTick(msToNextSecond());
             break;
 
         case GuiTickPhase::PROBE:
