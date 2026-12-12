@@ -167,6 +167,9 @@ private:
         DRAIN,          ///< the service sent its GUI a message: tick soon
     };
     std::atomic<GuiTickPhase> mGuiTickPhase { GuiTickPhase::FAST };
+    /// A service -> GUI message arrived since the last dispatched tick; the
+    /// next tick goes out whatever the phase would decide.
+    std::atomic<bool> mGuiMsgPending { false };
     uint8_t  mGuiIdleTicks { 0 };
     uint32_t mGuiTickGeneration { 0 };
 
