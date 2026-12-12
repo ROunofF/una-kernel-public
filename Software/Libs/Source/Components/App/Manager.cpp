@@ -893,6 +893,11 @@ void Manager::onPeerMessageToGui()
     // tick within kGuiFastTickMs anyway, and DRAIN already has one coming,
     // which also keeps a chatty service to at most kFrameRate ticks.
     Manager& self = GetInstance();
+    // CHECK and PROBE would otherwise skip their tick when the face drew
+    // nothing; the message must still be delivered then, or it waits a whole
+    // second and lands right before the next one (a face's seconds then
+    // seem to jump by two).
+    self.mGuiMsgPending.store(true);
     GuiTickPhase expected = GuiTickPhase::AT_SECOND;
     if (self.mGuiTickPhase.compare_exchange_strong(expected, GuiTickPhase::DRAIN)) {
         self.armGuiTick(kGuiFastTickMs);
@@ -964,6 +969,10 @@ void Manager::guiTickTimCb(void *arg)
             }
             break;
         }
+    }
+
+    if (mGuiMsgPending.exchange(false)) {
+        dispatch = true;
     }
 
     if (dispatch) {
