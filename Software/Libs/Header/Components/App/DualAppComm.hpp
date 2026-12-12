@@ -52,6 +52,23 @@ public:
     static constexpr size_t GUI_QUEUE_SIZE = 20;      // Kernel -> GUI
     
     static constexpr uint32_t SEND_TIMEOUT_MS = 10;   // Queue push timeout
+
+    /**
+     * @brief Called after a service pushes an app-specific message to its
+     *        GUI, from the service's thread.
+     *
+     * The GUI queues such messages and hands them to the app only on a frame
+     * tick, so whoever paces the ticks needs to know one is waiting. A plain
+     * function pointer so this file stays free of App::Manager (the host
+     * tests build it alone). Must be cheap and must not block.
+     */
+    using PeerToGuiHook = void (*)();
+    static void setPeerToGuiHook(PeerToGuiHook hook) { sPeerToGuiHook = hook; }
+
+private:
+    static inline PeerToGuiHook sPeerToGuiHook = nullptr;
+
+public:
     
 
     /**
