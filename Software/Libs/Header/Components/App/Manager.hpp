@@ -164,6 +164,7 @@ private:
         AT_SECOND,      ///< next tick is the one just after the second turns
         CHECK,          ///< a tick at the second went out; did it draw?
         PROBE,          ///< a follow-up tick went out; did that draw too?
+        DRAIN,          ///< the service sent its GUI a message: tick soon
     };
     std::atomic<GuiTickPhase> mGuiTickPhase { GuiTickPhase::FAST };
     uint8_t  mGuiIdleTicks { 0 };
@@ -201,6 +202,12 @@ private:
     App::Application* contains(const App::Application* ptr);
 
     void guiTickTimCb(void *arg);
+
+    /// A service sent its GUI a message (DualAppComm::PeerToGuiHook). The
+    /// GUI hands such messages to the app only on a tick, from a queue of
+    /// ten that drops the oldest when full, so a paced-down face is ticked
+    /// soon after rather than at the next second.
+    static void onPeerMessageToGui();
     void glanceTickTimCb(void *arg);
 
     bool isGuiTimerRequired();

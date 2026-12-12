@@ -376,6 +376,9 @@ bool DualAppComm::InternalAppComm::sendMessage(SDK::MessageBase* msg, uint32_t t
             // Service -> GUI direct
             LOG_DEBUG("Service -> GUI.     Message 0x%08X from PID 0x%08X.\n", msg->getType(), mPID);
             success = mGuiQueue.push(msg, SEND_TIMEOUT_MS);
+            if (success && sPeerToGuiHook) {
+                sPeerToGuiHook();
+            }
         } else {
             // GUI -> Service direct
             LOG_DEBUG("GUI     -> Service. Message 0x%08X from PID 0x%08X.\n", msg->getType(), mPID);
