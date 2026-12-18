@@ -11,6 +11,7 @@
 
 #include "PixArtHrvSession.hpp"
 
+#include <cmath>
 #include <cstdlib>
 
 extern "C" {
@@ -76,21 +77,47 @@ size_t PixArtHrvSession::process(uint32_t startMs, uint32_t endMs, const uint32_
             continue;
         }
 
-        // The algorithm counts time as if sampled at kAlgorithmRateHz; ours
-        // runs at kSampleRateHz, so its intervals come out short by that ratio
-        // (on the watch: ~695 ms reported at 70 bpm, i.e. x 20/25).
-        const float raw = HHRVGetOnlineRRI() * kRateScale;
+        // HHRVGetOnlineRRI() is not the interval: on the watch it climbs
+        // from ~260 to ~1250 ms across each window and resets, while the
+        // reports themselves come once per beat, at the right times. So the
+        // interval is taken from the algorithm's beat time points, checked
+        // against the time between reports; if they disagree, the time
+        // between reports is used (one-sample, 50 ms, resolution).
+        const float rri = HHRVGetOnlineRRI();
+        const float timePoint = HHRVGetOnlineRRITimePoint();
         const int confidence = HHRVGetOnlineRRIConfidenceLevel();
+
+        float rrMs = 0.0f;
+        if (mHavePrevReport) {
+            const float gapMs = static_cast<float>(sampleMs - mPrevReportMs);
+            const float pointMs = PixArtRrFilter::toMs(timePoint - mPrevTimePoint);
+            if (pointMs > 0.0f && std::fabs(pointMs - gapMs) <= kMaxPointMismatchMs) {
+                rrMs = pointMs;
+                ++mFromTimePoints;
+            } else {
+                rrMs = gapMs;
+                ++mFromReportGaps;
+            }
+        }
+        mHavePrevReport = true;
+        mPrevReportMs = sampleMs;
+        mPrevTimePoint = timePoint;
 
         if (mBeatsLogged < kBeatsLoggedAtInfo) {
             ++mBeatsLogged;
-            LOG_INFO("RRI raw %ld/1000, conf %d, time point %ld/1000, t %ld/1000, n %d\n",
-                     milli(raw), confidence, milli(HHRVGetOnlineRRITimePoint()), milli(t),
-                     HHRVGetRRINum());
+            LOG_INFO("RRI %ld/1000, conf %d, time point %ld/1000, t %ld/1000, n %d -> %ld ms\n",
+                     milli(rri), confidence, milli(timePoint), milli(t), HHRVGetRRINum(),
+                     static_cast<long>(rrMs));
         } else {
-            LOG_DEBUG("RRI raw %ld/1000, conf %d\n", milli(raw), confidence);
+            LOG_DEBUG("RRI %ld/1000, time point %ld/1000 -> %ld ms\n", milli(rri), milli(timePoint),
+                      static_cast<long>(rrMs));
         }
 
+        if (rrMs == 0.0f) {
+            continue;   // the first report after an open only marks a beat
+        }
+
+        const float raw = rrMs;
         PixArtRrFilter::Interval interval {};
         if (!mFilter.accept(raw, confidence, interval)) {
             continue;
@@ -156,14 +183,24 @@ bool PixArtHrvSession::open(uint32_t startMs)
     mT0Ms = startMs;
     mBeatsLogged = 0;
     mBatchesLogged = 0;
+    mHavePrevReport = false;
+    mFromTimePoints = 0;
+    mFromReportGaps = 0;
+    // The algorithm's confidence read 0 for every beat on the watch: don't
+    // mark beats suspect on it until its scale is known
+    mFilter.setMinConfidence(0);
     mFilter.reset();
     return true;
 }
 
 void PixArtHrvSession::restart(uint32_t startMs)
 {
-    LOG_INFO("window full: %d intervals, RMSSD %ld/1000; restarting\n", HHRVGetRRINum(),
-             milli(HHRVGetRMSSD()));
+    LOG_INFO("window full: %d intervals, RMSSD %ld/1000; %lu from time points, %lu from report gaps; restarting\n",
+             HHRVGetRRINum(), milli(HHRVGetRMSSD()), static_cast<unsigned long>(mFromTimePoints),
+             static_cast<unsigned long>(mFromReportGaps));
+    mFromTimePoints = 0;
+    mFromReportGaps = 0;
+    mHavePrevReport = false;
     HHRVClose();
     const int ret = HHRVOpen(mpAlgBuffer);
     if (ret < 0) {

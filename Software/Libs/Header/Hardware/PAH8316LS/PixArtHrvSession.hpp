@@ -67,11 +67,9 @@ public:
 private:
     /// Sample rate of the heart-rate register profile the session runs on
     static constexpr int kSampleRateHz = 20;
-    /// Rate the HRV algorithm assumes, whatever HHRVGetMemorySize is told
-    /// (its own HRV register profile runs at 25 Hz)
-    static constexpr int kAlgorithmRateHz = 25;
-    /// Scales the algorithm's intervals to real time
-    static constexpr float kRateScale = static_cast<float>(kAlgorithmRateHz) / kSampleRateHz;
+    /// Largest gap between the time-point interval and the time between
+    /// reports for the time points to be trusted, ms (two samples)
+    static constexpr float kMaxPointMismatchMs = 100.0f;
     /// Analysis window passed to HHRVGetMemorySize, s
     static constexpr int kWindowSeconds = 60;
     /// Beats logged at INFO after each open, to check the units on a watch
@@ -85,6 +83,11 @@ private:
     uint32_t mT0Ms = 0;
     uint32_t mBeatsLogged = 0;
     uint32_t mBatchesLogged = 0;
+    bool     mHavePrevReport = false;
+    uint32_t mPrevReportMs = 0;
+    float    mPrevTimePoint = 0.0f;
+    uint32_t mFromTimePoints = 0;
+    uint32_t mFromReportGaps = 0;
     PixArtRrFilter mFilter;
 
     bool open(uint32_t startMs);
