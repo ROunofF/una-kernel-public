@@ -46,10 +46,11 @@ size_t PixArtHrvSession::process(uint32_t startMs, uint32_t endMs, const uint32_
     // The algorithm measures over a fixed window and then stops reporting:
     // start a new window when this one is full. The next interval starts a
     // new series.
+    size_t count = 0;
     if (startMs - mT0Ms >= kWindowSeconds * 1000u) {
-        restart(startMs);
+        restart(startMs, out, count);
         if (!mOpen) {
-            return 0;
+            return count;
         }
     }
 
@@ -66,12 +67,17 @@ size_t PixArtHrvSession::process(uint32_t startMs, uint32_t endMs, const uint32_
                  static_cast<long>(samples[(ppgLength - 1) * channelNum]));
     }
 
-    size_t count = 0;
     for (uint32_t i = 0; i < ppgLength; ++i) {
         const uint32_t sampleMs = PixArtRrFilter::sampleTimeMs(startMs, endMs, i, ppgLength);
         const float t = static_cast<float>(sampleMs - mT0Ms) / 1000.0f;
+        const int32_t sample = samples[i * channelNum];
 
-        HHRVProcess(1, static_cast<float>(samples[i * channelNum]), t);
+        mRefiner.push(sampleMs, sample);
+        while (mPendingCount > 0 && mRefiner.covers(mPending[0].anchorMs, mPending[0].halfWindowMs)) {
+            emitFirstPending(out, count);
+        }
+
+        HHRVProcess(1, static_cast<float>(sample), t);
 
         if (HHRVGetOnlineRRIReportFlag() == 0) {
             continue;
@@ -82,20 +88,22 @@ size_t PixArtHrvSession::process(uint32_t startMs, uint32_t endMs, const uint32_
         // reports themselves come once per beat, at the right times. So the
         // interval is taken from the algorithm's beat time points, checked
         // against the time between reports; if they disagree, the time
-        // between reports is used (one-sample, 50 ms, resolution).
+        // between reports is used. Both are whole samples (50 ms steps), so
+        // the beat is then timed between samples on the PPG itself (see
+        // finishBeat).
         const float rri = HHRVGetOnlineRRI();
         const float timePoint = HHRVGetOnlineRRITimePoint();
         const int confidence = HHRVGetOnlineRRIConfidenceLevel();
 
-        float rrMs = 0.0f;
+        float rawMs = 0.0f;
         if (mHavePrevReport) {
             const float gapMs = static_cast<float>(sampleMs - mPrevReportMs);
             const float pointMs = PixArtRrFilter::toMs(timePoint - mPrevTimePoint);
             if (pointMs > 0.0f && std::fabs(pointMs - gapMs) <= kMaxPointMismatchMs) {
-                rrMs = pointMs;
+                rawMs = pointMs;
                 ++mFromTimePoints;
             } else {
-                rrMs = gapMs;
+                rawMs = gapMs;
                 ++mFromReportGaps;
             }
         }
@@ -103,40 +111,157 @@ size_t PixArtHrvSession::process(uint32_t startMs, uint32_t endMs, const uint32_
         mPrevReportMs = sampleMs;
         mPrevTimePoint = timePoint;
 
+        // The beat's coarse time: the algorithm's time point (s since open)
+        // if it is plausible, otherwise the report itself
+        uint32_t anchorMs = sampleMs;
+        if (std::isfinite(timePoint) && timePoint >= 0.0f) {
+            const uint32_t pointAt = mT0Ms + static_cast<uint32_t>(std::lround(timePoint * 1000.0f));
+            const int32_t lag = static_cast<int32_t>(sampleMs - pointAt);
+            if (lag >= 0 && lag <= static_cast<int32_t>(kMaxAnchorLagMs)) {
+                anchorMs = pointAt;
+            }
+        }
+
         if (mBeatsLogged < kBeatsLoggedAtInfo) {
             ++mBeatsLogged;
-            LOG_INFO("RRI %ld/1000, conf %d, time point %ld/1000, t %ld/1000, n %d -> %ld ms\n",
+            LOG_INFO("RRI %ld/1000, conf %d, time point %ld/1000, t %ld/1000, n %d -> %ld ms, lag %ld ms\n",
                      milli(rri), confidence, milli(timePoint), milli(t), HHRVGetRRINum(),
-                     static_cast<long>(rrMs));
+                     static_cast<long>(rawMs), static_cast<long>(sampleMs - anchorMs));
         } else {
             LOG_DEBUG("RRI %ld/1000, time point %ld/1000 -> %ld ms\n", milli(rri), milli(timePoint),
-                      static_cast<long>(rrMs));
+                      static_cast<long>(rawMs));
         }
 
-        if (rrMs == 0.0f) {
-            continue;   // the first report after an open only marks a beat
+        if (mPendingCount == kMaxPending) {
+            emitFirstPending(out, count);   // should not happen: the window is short
         }
-
-        const float raw = rrMs;
-        PixArtRrFilter::Interval interval {};
-        if (!mFilter.accept(raw, confidence, interval)) {
-            continue;
-        }
-
-        if (count == kMaxBeatsPerBatch) {
-            LOG_WARNING("More than %u beats in one batch\n", static_cast<unsigned>(kMaxBeatsPerBatch));
-            continue;
-        }
-
-        Beat &beat = out[count++];
-        beat.rrMs            = interval.rrMs;
-        beat.endMs           = sampleMs;
-        beat.confidence      = confidence;
-        beat.discontinuity   = interval.discontinuity;
-        beat.artifactSuspect = interval.artifactSuspect;
+        Pending &pending = mPending[mPendingCount++];
+        pending.anchorMs = anchorMs;
+        pending.halfWindowMs = searchHalfWindowMs(rawMs);
+        pending.rawMs = rawMs;
+        pending.confidence = confidence;
     }
 
     return count;
+}
+
+uint32_t PixArtHrvSession::searchHalfWindowMs(float rawMs)
+{
+    // Stay well inside half an interval, so the window never reaches the
+    // next or the previous pulse
+    if (rawMs <= 0.0f) {
+        return kRefineHalfWindowMs;
+    }
+    const uint32_t fromInterval = static_cast<uint32_t>(rawMs * 0.4f);
+    if (fromInterval < kMinRefineHalfWindowMs) {
+        return kMinRefineHalfWindowMs;
+    }
+    return (fromInterval < kRefineHalfWindowMs) ? fromInterval : kRefineHalfWindowMs;
+}
+
+float PixArtHrvSession::finishBeat(const Pending &pending, uint32_t &endMs)
+{
+    PpgBeatRefiner::Time beat {};
+    const bool refined = mRefiner.refine(pending.anchorMs, pending.halfWindowMs, beat);
+
+    float rrMs = pending.rawMs;   // 0: the first report after an open only marks a beat
+    bool useRefined = false;
+    float refinedMs = 0.0f;
+    if (refined && mPrevBeatRefined && pending.rawMs > 0.0f) {
+        refinedMs = PpgBeatRefiner::intervalMs(mPrevBeat, beat);
+        // The refined beat must be the same beat the algorithm reported
+        if (std::fabs(refinedMs - pending.rawMs) <= kMaxRefineMismatchMs) {
+            rrMs = refinedMs;
+            useRefined = true;
+        }
+    }
+
+    if (pending.rawMs > 0.0f) {
+        if (useRefined) {
+            ++mRefinedCount;
+            // RMSSD both ways over the same pairs, for the window summary
+            if (mHavePrevPair) {
+                const float dRaw = pending.rawMs - mPrevPairRawMs;
+                const float dRefined = rrMs - mPrevPairRefinedMs;
+                mSumSqRaw += dRaw * dRaw;
+                mSumSqRefined += dRefined * dRefined;
+                ++mPairs;
+            }
+            mHavePrevPair = true;
+            mPrevPairRawMs = pending.rawMs;
+            mPrevPairRefinedMs = rrMs;
+        } else {
+            ++mUnrefinedCount;
+            mHavePrevPair = false;
+        }
+    }
+
+    if (mRefineLogged < kRefineLoggedAtInfo && pending.rawMs > 0.0f) {
+        ++mRefineLogged;
+        LOG_INFO("beat: raw %ld ms, refined %ld/1000 ms (%s), polarity %d\n",
+                 static_cast<long>(pending.rawMs), milli(refinedMs),
+                 useRefined ? "used" : (refined ? "mismatch" : "none"), mRefiner.polarityVotes());
+    }
+
+    mPrevBeatRefined = refined;
+    if (refined) {
+        mPrevBeat = beat;
+        endMs = beat.ms + static_cast<uint32_t>(static_cast<int32_t>(std::lround(beat.fractionMs)));
+    } else {
+        endMs = pending.anchorMs;
+    }
+    return rrMs;
+}
+
+void PixArtHrvSession::emitFirstPending(Beat (&out)[kMaxBeatsPerBatch], size_t &count)
+{
+    const Pending pending = mPending[0];
+    for (size_t i = 1; i < mPendingCount; ++i) {
+        mPending[i - 1] = mPending[i];
+    }
+    --mPendingCount;
+
+    uint32_t endMs = 0;
+    const float rrMs = finishBeat(pending, endMs);
+    if (rrMs == 0.0f) {
+        return;
+    }
+
+    PixArtRrFilter::Interval interval {};
+    if (!mFilter.accept(rrMs, pending.confidence, interval)) {
+        return;
+    }
+
+    if (count == kMaxBeatsPerBatch) {
+        LOG_WARNING("More than %u beats in one batch\n", static_cast<unsigned>(kMaxBeatsPerBatch));
+        return;
+    }
+
+    Beat &beat = out[count++];
+    beat.rrMs            = interval.rrMs;
+    beat.endMs           = endMs;
+    beat.confidence      = pending.confidence;
+    beat.discontinuity   = interval.discontinuity;
+    beat.artifactSuspect = interval.artifactSuspect;
+}
+
+void PixArtHrvSession::logWindowSummary(const char *why)
+{
+    const float rmssdRaw = (mPairs > 0) ? std::sqrt(mSumSqRaw / static_cast<float>(mPairs)) : 0.0f;
+    const float rmssdRefined = (mPairs > 0) ? std::sqrt(mSumSqRefined / static_cast<float>(mPairs)) : 0.0f;
+    LOG_INFO("%s: %lu from time points, %lu from report gaps; %lu refined, %lu not; "
+             "RMSSD raw %ld/1000, refined %ld/1000 over %lu pairs; polarity %d\n",
+             why, static_cast<unsigned long>(mFromTimePoints), static_cast<unsigned long>(mFromReportGaps),
+             static_cast<unsigned long>(mRefinedCount), static_cast<unsigned long>(mUnrefinedCount),
+             milli(rmssdRaw), milli(rmssdRefined), static_cast<unsigned long>(mPairs),
+             mRefiner.polarityVotes());
+    mFromTimePoints = 0;
+    mFromReportGaps = 0;
+    mRefinedCount = 0;
+    mUnrefinedCount = 0;
+    mSumSqRaw = 0.0f;
+    mSumSqRefined = 0.0f;
+    mPairs = 0;
 }
 
 void PixArtHrvSession::close()
@@ -147,17 +272,23 @@ void PixArtHrvSession::close()
         return;
     }
 
+    logWindowSummary("closing");
     mOpen = false;
     HHRVClose();
     std::free(mpAlgBuffer);
     mpAlgBuffer = nullptr;
+    mPendingCount = 0;
+    mRefiner.reset();
+    mPrevBeatRefined = false;
+    mHavePrevPair = false;
     LOG_INFO("closed\n");
 }
 
 bool PixArtHrvSession::open(uint32_t startMs)
 {
     const int size = HHRVGetMemorySize(0, kWindowSeconds, kSampleRateHz);
-    LOG_INFO("version %d, memory %d bytes at %d Hz\n", HHRVGetVersion(), size, kSampleRateHz);
+    LOG_INFO("version %d, memory %d bytes at %d Hz, window %d s\n", HHRVGetVersion(), size, kSampleRateHz,
+             kWindowSeconds);
     if (size <= 0) {
         mOpenFailed = true;
         return false;
@@ -183,9 +314,19 @@ bool PixArtHrvSession::open(uint32_t startMs)
     mT0Ms = startMs;
     mBeatsLogged = 0;
     mBatchesLogged = 0;
+    mRefineLogged = 0;
     mHavePrevReport = false;
     mFromTimePoints = 0;
     mFromReportGaps = 0;
+    mRefinedCount = 0;
+    mUnrefinedCount = 0;
+    mSumSqRaw = 0.0f;
+    mSumSqRefined = 0.0f;
+    mPairs = 0;
+    mPendingCount = 0;
+    mRefiner.reset();
+    mPrevBeatRefined = false;
+    mHavePrevPair = false;
     // The algorithm's confidence read 0 for every beat on the watch: don't
     // mark beats suspect on it until its scale is known
     mFilter.setMinConfidence(0);
@@ -193,23 +334,31 @@ bool PixArtHrvSession::open(uint32_t startMs)
     return true;
 }
 
-void PixArtHrvSession::restart(uint32_t startMs)
+void PixArtHrvSession::restart(uint32_t startMs, Beat (&out)[kMaxBeatsPerBatch], size_t &count)
 {
-    LOG_INFO("window full: %d intervals, RMSSD %ld/1000; %lu from time points, %lu from report gaps; restarting\n",
-             HHRVGetRRINum(), milli(HHRVGetRMSSD()), static_cast<unsigned long>(mFromTimePoints),
-             static_cast<unsigned long>(mFromReportGaps));
-    mFromTimePoints = 0;
-    mFromReportGaps = 0;
+    LOG_INFO("window full: %d intervals, RMSSD %ld/1000\n", HHRVGetRRINum(), milli(HHRVGetRMSSD()));
+    // Beats already reported belong to the old series: finish them first
+    while (mPendingCount > 0) {
+        emitFirstPending(out, count);
+    }
+    logWindowSummary("window");
     mHavePrevReport = false;
-    HHRVClose();
-    const int ret = HHRVOpen(mpAlgBuffer);
-    if (ret < 0) {
-        LOG_ERROR("HHRVOpen returned %d on restart\n", ret);
-        std::free(mpAlgBuffer);
-        mpAlgBuffer = nullptr;
-        mOpen = false;
-        mOpenFailed = true;
-        return;
+
+    // Try a reset first: it may keep the algorithm's filters warm and skip
+    // the ~13 s it takes to lock on again after a close and open
+    const int resetRet = HHRVReset();
+    LOG_INFO("HHRVReset returned %d\n", resetRet);
+    if (resetRet < 0) {
+        HHRVClose();
+        const int ret = HHRVOpen(mpAlgBuffer);
+        if (ret < 0) {
+            LOG_ERROR("HHRVOpen returned %d on restart\n", ret);
+            std::free(mpAlgBuffer);
+            mpAlgBuffer = nullptr;
+            mOpen = false;
+            mOpenFailed = true;
+            return;
+        }
     }
     mT0Ms = startMs;
     mFilter.reset();

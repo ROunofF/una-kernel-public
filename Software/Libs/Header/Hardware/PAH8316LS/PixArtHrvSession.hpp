@@ -24,6 +24,7 @@
 #define PIXART_HRV_SESSION_HPP
 
 #include "PixArtRrFilter.hpp"
+#include "PpgBeatRefiner.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -35,7 +36,7 @@ class PixArtHrvSession
 public:
     struct Beat {
         float    rrMs;            ///< The interval, ms
-        uint32_t endMs;           ///< OS time of the sample at which it was reported
+        uint32_t endMs;           ///< OS time of the beat that ends the interval
         int      confidence;      ///< The algorithm's confidence, unscaled
         bool     discontinuity;   ///< First interval of a series
         bool     artifactSuspect; ///< Confidence below the filter's threshold
@@ -78,6 +79,28 @@ private:
     static constexpr int kWindowSeconds = 300;
     /// Beats logged at INFO after each open, to check the units on a watch
     static constexpr uint32_t kBeatsLoggedAtInfo = 300;
+    /// Refined beats logged at INFO after each open
+    static constexpr uint32_t kRefineLoggedAtInfo = 30;
+    /// Search window around the algorithm's beat time, each side, ms: at
+    /// most this, and at least the minimum, within 0.4 of the interval
+    static constexpr uint32_t kRefineHalfWindowMs = 250;
+    static constexpr uint32_t kMinRefineHalfWindowMs = 100;
+    /// Largest gap between the refined interval and the algorithm's for the
+    /// refined one to be used, ms (one and a half samples)
+    static constexpr float kMaxRefineMismatchMs = 75.0f;
+    /// Oldest algorithm time point still taken as the beat's time, ms behind
+    /// the report: the refiner keeps 6.4 s of samples
+    static constexpr uint32_t kMaxAnchorLagMs = 4000;
+    /// Beats waiting for the samples that follow them
+    static constexpr size_t kMaxPending = 4;
+
+    /// A reported beat waiting for the samples after it
+    struct Pending {
+        uint32_t anchorMs;      ///< The algorithm's time for the beat
+        uint32_t halfWindowMs;  ///< Search window each side of it
+        float    rawMs;         ///< The interval in whole samples; 0 marks a beat only
+        int      confidence;
+    };
     /// Batches whose sample range is logged after each open
     static constexpr uint32_t kBatchesLoggedAtInfo = 5;
 
@@ -94,9 +117,32 @@ private:
     uint32_t mFromReportGaps = 0;
     PixArtRrFilter mFilter;
 
+    PpgBeatRefiner mRefiner;
+    Pending  mPending[kMaxPending] = {};
+    size_t   mPendingCount = 0;
+    bool     mPrevBeatRefined = false;
+    PpgBeatRefiner::Time mPrevBeat {};
+    uint32_t mRefineLogged = 0;
+    uint32_t mRefinedCount = 0;
+    uint32_t mUnrefinedCount = 0;
+    bool     mHavePrevPair = false;
+    float    mPrevPairRawMs = 0.0f;
+    float    mPrevPairRefinedMs = 0.0f;
+    float    mSumSqRaw = 0.0f;
+    float    mSumSqRefined = 0.0f;
+    uint32_t mPairs = 0;
+
     bool open(uint32_t startMs);
-    /// Start a new analysis window on the same buffer
-    void restart(uint32_t startMs);
+    /// Start a new analysis window, after finishing the beats already reported
+    void restart(uint32_t startMs, Beat (&out)[kMaxBeatsPerBatch], size_t &count);
+    static uint32_t searchHalfWindowMs(float rawMs);
+    /// Time one reported beat between samples; returns its interval (0 if
+    /// it only marks a beat) and the beat's time in endMs
+    float finishBeat(const Pending &pending, uint32_t &endMs);
+    /// Finish the oldest waiting beat and pass it through the filter to out
+    void emitFirstPending(Beat (&out)[kMaxBeatsPerBatch], size_t &count);
+    /// Log the window's counts and RMSSD both ways, then clear them
+    void logWindowSummary(const char *why);
 };
 
 } // namespace Hardware
