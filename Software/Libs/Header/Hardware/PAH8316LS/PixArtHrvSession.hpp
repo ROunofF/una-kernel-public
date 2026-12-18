@@ -70,8 +70,12 @@ private:
     /// Largest gap between the time-point interval and the time between
     /// reports for the time points to be trusted, ms (two samples)
     static constexpr float kMaxPointMismatchMs = 100.0f;
-    /// Analysis window passed to HHRVGetMemorySize, s
-    static constexpr int kWindowSeconds = 60;
+    /// Analysis window passed to HHRVGetMemorySize, s. The algorithm stops
+    /// reporting when its window is full, and each restart loses several
+    /// seconds of beats while it locks on again, so the window is long. In
+    /// the mode used here (first argument 0) the memory does not depend on
+    /// the window: about 3.7 KB at 20 Hz.
+    static constexpr int kWindowSeconds = 300;
     /// Beats logged at INFO after each open, to check the units on a watch
     static constexpr uint32_t kBeatsLoggedAtInfo = 300;
     /// Batches whose sample range is logged after each open
