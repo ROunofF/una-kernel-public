@@ -76,7 +76,10 @@ size_t PixArtHrvSession::process(uint32_t startMs, uint32_t endMs, const uint32_
             continue;
         }
 
-        const float raw = HHRVGetOnlineRRI();
+        // The algorithm counts time as if sampled at kAlgorithmRateHz; ours
+        // runs at kSampleRateHz, so its intervals come out short by that ratio
+        // (on the watch: ~695 ms reported at 70 bpm, i.e. x 20/25).
+        const float raw = HHRVGetOnlineRRI() * kRateScale;
         const int confidence = HHRVGetOnlineRRIConfidenceLevel();
 
         if (mBeatsLogged < kBeatsLoggedAtInfo) {
