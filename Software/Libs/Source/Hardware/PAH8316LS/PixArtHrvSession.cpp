@@ -42,14 +42,35 @@ size_t PixArtHrvSession::process(uint32_t startMs, uint32_t endMs, const uint32_
         }
     }
 
+    // The algorithm measures over a fixed window and then stops reporting:
+    // start a new window when this one is full. The next interval starts a
+    // new series.
+    if (startMs - mT0Ms >= kWindowSeconds * 1000u) {
+        restart(startMs);
+        if (!mOpen) {
+            return 0;
+        }
+    }
+
     mFilter.onBatch(startMs, endMs);
+
+    // The driver stores signed samples in a uint32_t buffer (HRD reads it as
+    // int32_t): cast through int32_t, or a negative sample becomes ~4e9.
+    const int32_t *samples = reinterpret_cast<const int32_t *>(ppgData);
+    if (mBatchesLogged < kBatchesLoggedAtInfo) {
+        ++mBatchesLogged;
+        LOG_INFO("batch %lu samples x %u ch, %lu ms, first %ld, last %ld\n",
+                 static_cast<unsigned long>(ppgLength), static_cast<unsigned>(channelNum),
+                 static_cast<unsigned long>(endMs - startMs), static_cast<long>(samples[0]),
+                 static_cast<long>(samples[(ppgLength - 1) * channelNum]));
+    }
 
     size_t count = 0;
     for (uint32_t i = 0; i < ppgLength; ++i) {
         const uint32_t sampleMs = PixArtRrFilter::sampleTimeMs(startMs, endMs, i, ppgLength);
         const float t = static_cast<float>(sampleMs - mT0Ms) / 1000.0f;
 
-        HHRVProcess(1, static_cast<float>(ppgData[i * channelNum]), t);
+        HHRVProcess(1, static_cast<float>(samples[i * channelNum]), t);
 
         if (HHRVGetOnlineRRIReportFlag() == 0) {
             continue;
@@ -60,8 +81,9 @@ size_t PixArtHrvSession::process(uint32_t startMs, uint32_t endMs, const uint32_
 
         if (mBeatsLogged < kBeatsLoggedAtInfo) {
             ++mBeatsLogged;
-            LOG_INFO("RRI raw %ld/1000, conf %d, time point %ld/1000, t %ld/1000\n",
-                     milli(raw), confidence, milli(HHRVGetOnlineRRITimePoint()), milli(t));
+            LOG_INFO("RRI raw %ld/1000, conf %d, time point %ld/1000, t %ld/1000, n %d\n",
+                     milli(raw), confidence, milli(HHRVGetOnlineRRITimePoint()), milli(t),
+                     HHRVGetRRINum());
         } else {
             LOG_DEBUG("RRI raw %ld/1000, conf %d\n", milli(raw), confidence);
         }
@@ -130,8 +152,27 @@ bool PixArtHrvSession::open(uint32_t startMs)
     mOpen = true;
     mT0Ms = startMs;
     mBeatsLogged = 0;
+    mBatchesLogged = 0;
     mFilter.reset();
     return true;
+}
+
+void PixArtHrvSession::restart(uint32_t startMs)
+{
+    LOG_INFO("window full: %d intervals, RMSSD %ld/1000; restarting\n", HHRVGetRRINum(),
+             milli(HHRVGetRMSSD()));
+    HHRVClose();
+    const int ret = HHRVOpen(mpAlgBuffer);
+    if (ret < 0) {
+        LOG_ERROR("HHRVOpen returned %d on restart\n", ret);
+        std::free(mpAlgBuffer);
+        mpAlgBuffer = nullptr;
+        mOpen = false;
+        mOpenFailed = true;
+        return;
+    }
+    mT0Ms = startMs;
+    mFilter.reset();
 }
 
 } // namespace Hardware

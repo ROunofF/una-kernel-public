@@ -70,16 +70,21 @@ private:
     /// Analysis window passed to HHRVGetMemorySize, s
     static constexpr int kWindowSeconds = 60;
     /// Beats logged at INFO after each open, to check the units on a watch
-    static constexpr uint32_t kBeatsLoggedAtInfo = 20;
+    static constexpr uint32_t kBeatsLoggedAtInfo = 300;
+    /// Batches whose sample range is logged after each open
+    static constexpr uint32_t kBatchesLoggedAtInfo = 5;
 
     void *mpAlgBuffer = nullptr;
     bool mOpen = false;
     bool mOpenFailed = false;
     uint32_t mT0Ms = 0;
     uint32_t mBeatsLogged = 0;
+    uint32_t mBatchesLogged = 0;
     PixArtRrFilter mFilter;
 
     bool open(uint32_t startMs);
+    /// Start a new analysis window on the same buffer
+    void restart(uint32_t startMs);
 };
 
 } // namespace Hardware
