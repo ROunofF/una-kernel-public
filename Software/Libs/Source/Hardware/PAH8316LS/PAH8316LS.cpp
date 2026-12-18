@@ -324,6 +324,7 @@ void PAH8316LS::powerUp(OperateMode mode)
     pah831x_operate_mode operateMode = static_cast<pah831x_operate_mode>(mode);
 
     mHrSession.close();
+    mHrvSession.close();
 
     #if defined(INTERRUPT_DRIVEN)
     pah831x_sensor_start(PAH831X_WORK_DRI , operateMode,
@@ -496,6 +497,7 @@ bool PAH8316LS::recover()
         pah_sensor_stop();
     }
     mHrSession.close();
+    mHrvSession.close();
     // resetState() clears mTouched (via resetData()). watchdogCheck() RELIES on
     // this: after a recovery an Auto session drops into the touch-value heartbeat
     // branch (mTouched == false) with its long freeze window, giving the freshly
@@ -545,6 +547,7 @@ void PAH8316LS::stop()
         pah_sensor_stop();
     }
     mHrSession.close();
+    mHrvSession.close();
 
     mpLedEn->set(false);
     mpSensEn->set(false);
@@ -646,6 +649,8 @@ void PAH8316LS::processAlgo()
 
             hrChanged = true;
 
+            processBeatToBeat(sd);
+
             // Return processed sample to pool
             osMemoryPoolFree(mMemoryPoolId, oldSample);
         }
@@ -665,6 +670,7 @@ void PAH8316LS::processAlgo()
         if (!ppgState) {
             clearPool();
             mHrSession.close();
+            mHrvSession.close();
         }
     }
 
@@ -690,6 +696,36 @@ void PAH8316LS::processAlgo()
         if (mpCallback) {
             mpCallback->onHeartRate(mHr, mTrustLevel);
         }
+    }
+}
+
+void PAH8316LS::processBeatToBeat(const BodySensorData_t &sd)
+{
+    if (!mBeatToBeatWanted.load()) {
+        mHrvSession.close();
+        return;
+    }
+
+    // No skin contact (the driver reports 2): close, so the next contact
+    // starts a new series
+    constexpr uint8_t kTouchStatusOff = 2;
+    if (sd.isTouched >= kTouchStatusOff) {
+        mHrvSession.close();
+        return;
+    }
+
+    PixArtHrvSession::Beat beats[PixArtHrvSession::kMaxBeatsPerBatch];
+    const size_t count = mHrvSession.process(sd.startTimestamp, sd.endTimestamp,
+                                             sd.ppgData, sd.ppgLength, sd.channelNum,
+                                             beats);
+
+    if (mpCallback == nullptr) {
+        return;
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        mpCallback->onRrInterval(beats[i].rrMs, beats[i].endMs,
+                                 beats[i].discontinuity, beats[i].artifactSuspect);
     }
 }
 

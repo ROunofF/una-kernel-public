@@ -28,6 +28,7 @@ Body::Body(Hardware::PAH8316LS& bodySensor)
     , mHeartRate(*this)
     , mHeartRateEx(*this)
     , mTouch(*this)
+    , mRrInterval(*this)
     , mArbiter()
     , mHrMutex()
     , mModeMutex()
@@ -35,7 +36,7 @@ Body::Body(Hardware::PAH8316LS& bodySensor)
     , mAccelRaw(SDK::Sensor::Type::ACCELEROMETER_RAW, this,
                 1000.0f / kXLRate, kXLLatency)
     , mXLData()
-    , mSubSensors{ { &mHeartRate, &mHeartRateEx, &mTouch } }
+    , mSubSensors{ { &mHeartRate, &mHeartRateEx, &mTouch, &mRrInterval } }
     , mMode(Body::OperateMode::DISABLE)
 {
     mHrMutex.init(LOG_MODULE_PRX);
@@ -58,6 +59,11 @@ Sensor::Driver& Body::getDriverHeartRateEx()
 Sensor::Driver& Body::getDriverTouch()
 {
     return mTouch.getDriver();
+}
+
+Sensor::Driver& Body::getDriverRrInterval()
+{
+    return mRrInterval.getDriver();
 }
 
 float Body::sdcStart(Sensor::Driver* driver, float period)
@@ -139,6 +145,11 @@ void Body::updateBodySensorMode()
     // HEART_RATE_EX has a subscriber.
     const bool hrConsumed = mHeartRate.isActive() || mHeartRateEx.isActive();
     const bool opticalHrWanted = hrConsumed && !mExternalOnly.load();
+
+    // RR_INTERVAL is deliberately left out of hrConsumed: a subscriber only
+    // asks the chip to run the HRV algorithm on a PPG that something else
+    // already keeps running. The chip ignores the request while the PPG is off.
+    mBodySensor.enableBeatToBeat(mRrInterval.isActive());
 
     Sensor::Body::OperateMode newMode;
     if (opticalHrWanted) {
@@ -231,6 +242,19 @@ void Body::onHeartRate(uint8_t hr, uint8_t trustLevel)
     uint32_t now = ::Driver::System::GetTimeMs();
     mArbiter.submitOptical(hr, trustLevel, now);
     publishHr(now);
+}
+
+void Body::onRrInterval(float rrMs, uint32_t endTimestampMs,
+                        bool discontinuity, bool artifactSuspect)
+{
+    // Optical intervals are valid only while worn. An interval dropped here
+    // breaks the series, so the next one passed on is marked.
+    if (!mIsTouched.load()) {
+        mRrGap.store(true);
+        return;
+    }
+    const bool gap = mRrGap.exchange(false);
+    mRrInterval.pushOptical(rrMs, endTimestampMs, discontinuity || gap, artifactSuspect);
 }
 
 void Body::submitExternalHr(uint8_t hr, uint8_t trustLevel)

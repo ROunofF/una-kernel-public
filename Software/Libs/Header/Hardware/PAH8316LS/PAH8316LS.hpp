@@ -18,6 +18,7 @@
 #include "OS.hpp"
 #include "Sink/PushFileWriter.hpp"
 #include "PixArtHrSession.hpp"
+#include "PixArtHrvSession.hpp"
 
 extern "C" {
 #include "pah_plat.h"
@@ -120,6 +121,14 @@ public:
     }
 
     void enableDataLogging(bool enable);
+
+    /**
+     * @brief Run PixArt's HRV algorithm next to the heart-rate algorithm and
+     *        report each R-R interval through Callback::onRrInterval.
+     *        Never starts the PPG or changes its register profile: intervals
+     *        come only while the PPG already runs for heart rate.
+     */
+    void enableBeatToBeat(bool enable) { mBeatToBeatWanted.store(enable); }
 
 private:
     /// Indicates that the chip is configured
@@ -285,6 +294,13 @@ private:
     Sink::PushFileWriter mLogToFile;
 
     PixArtHrSession mHrSession {*this};
+
+    /// Set by enableBeatToBeat() on a sensor-layer thread, read on this
+    /// driver's thread, which alone touches mHrvSession
+    std::atomic<bool> mBeatToBeatWanted {false};
+    PixArtHrvSession mHrvSession;
+
+    void processBeatToBeat(const BodySensorData_t &sd);
 
 };
 

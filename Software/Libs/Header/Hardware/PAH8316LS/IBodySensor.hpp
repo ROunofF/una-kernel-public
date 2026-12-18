@@ -41,6 +41,18 @@ public:
          */
         virtual void onHeartRate(uint8_t hr, uint8_t trustLevel) {};
 
+        /**
+         * @brief Notification about one beat-to-beat (R-R) interval.
+         *        Sent only while beat-to-beat output is enabled and the
+         *        PPG is running.
+         * @param rrMs            The interval, ms.
+         * @param endTimestampMs  OS time at which the interval ended.
+         * @param discontinuity   First interval of a series.
+         * @param artifactSuspect The algorithm doubts this interval.
+         */
+        virtual void onRrInterval(float rrMs, uint32_t endTimestampMs,
+                                  bool discontinuity, bool artifactSuspect) {};
+
     protected:
         /**
          * @brief Destructor.

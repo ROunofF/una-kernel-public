@@ -17,6 +17,7 @@
 #include "SensorLayer/Sensors/Body/BodySubSensorHeartRate.hpp"
 #include "SensorLayer/Sensors/Body/BodySubSensorHeartRateEx.hpp"
 #include "SensorLayer/Sensors/Body/BodySubSensorTouch.hpp"
+#include "SensorLayer/Sensors/Body/BodySubSensorRrInterval.hpp"
 #include "PAH8316LS.hpp"
 #include "IBodySensor.hpp"
 #include "SwTimer.hpp"
@@ -41,6 +42,7 @@ namespace Sensor
         Sensor::Driver& getDriverHeartRate();
         Sensor::Driver& getDriverHeartRateEx();
         Sensor::Driver& getDriverTouch();
+        Sensor::Driver& getDriverRrInterval();
 
         /**
          * @brief   Submit an external (strap) heart-rate sample into the source
@@ -88,6 +90,8 @@ namespace Sensor
 
         void onTouch(bool val)                                    override;
         void onHeartRate(uint8_t hr, uint8_t trustLevel)          override;
+        void onRrInterval(float rrMs, uint32_t endTimestampMs,
+                          bool discontinuity, bool artifactSuspect) override;
         void onAccRequest(uint32_t                startTimestamp,
                           uint32_t                endTimestamp,
                           uint32_t                minSamples,
@@ -144,11 +148,17 @@ namespace Sensor
         Sensor::BodySubSensorHeartRate   mHeartRate;
         Sensor::BodySubSensorHeartRateEx mHeartRateEx;
         Sensor::BodySubSensorTouch       mTouch;
+        // Wrist R-R intervals. Not part of HR demand: subscribing never
+        // starts the PPG (see updateBodySensorMode).
+        Sensor::BodySubSensorRrInterval  mRrInterval;
         Sensor::HrSourceArbiter          mArbiter;
         OS::Mutex                        mHrMutex;
         // Wrist-contact state; read by publishHr (gate) on the arbiter thread,
         // written by onTouch on the chip-callback thread -> atomic.
         std::atomic<bool>                mIsTouched { false };
+        // An optical interval was dropped off-wrist; the next one starts a
+        // new series. Written and read on the chip-callback thread.
+        std::atomic<bool>                mRrGap { false };
 
         // External-only HR: optical PPG is never selected, so it is powered
         // down for the whole mode. Written by setHrExternalOnly, read by
@@ -168,7 +178,7 @@ namespace Sensor
         Sensor::Connection             mAccelRaw;
         OS::Queue<xl, kXLRate * 4>     mXLData;
 
-        std::array<Sensor::ISubSensor*, 3> mSubSensors;
+        std::array<Sensor::ISubSensor*, 4> mSubSensors;
 
         OperateMode mMode;
 
