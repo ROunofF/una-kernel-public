@@ -125,10 +125,12 @@ public:
     /**
      * @brief Run PixArt's HRV algorithm next to the heart-rate algorithm and
      *        report each R-R interval through Callback::onRrInterval.
-     *        Never starts the PPG or changes its register profile: intervals
-     *        come only while the PPG already runs for heart rate.
+     *        Never starts the PPG: intervals come only while the PPG already
+     *        runs for heart rate. While it is wanted, a running PPG switches
+     *        to PixArt's HRV register profile (25 Hz, one green channel),
+     *        and back to the heart-rate profile when it is not.
      */
-    void enableBeatToBeat(bool enable) { mBeatToBeatWanted.store(enable); }
+    void enableBeatToBeat(bool enable);
 
 private:
     /// Indicates that the chip is configured
@@ -149,6 +151,10 @@ private:
     static constexpr uint16_t skSamplePeriod = 50;
     /// Samples per batch: one second at the HR profile's 20 Hz
     static constexpr uint16_t skPpgWatermark = 20;
+    /// PixArt's HRV profile (register setting 3): 25 Hz, one green channel
+    static constexpr uint16_t skHrvSamplePeriod = 40;
+    /// Samples per batch on the HRV profile: one second at 25 Hz
+    static constexpr uint16_t skHrvPpgWatermark = 25;
     static constexpr uint32_t skQueueTimeout = 10;
 
     /// Bounded queue-wait: the worker wakes at least this often (even with no
@@ -195,6 +201,8 @@ private:
 
     /// Operate mode of the last start(); reused by the recovery power-cycle.
     OperateMode mMode = OperateMode::Auto;
+    /// Register profile of the running PPG: true for the HRV profile
+    bool mHrvProfile = false;
     /// True between a successful start() and stop(); a session is active.
     bool mStreaming = false;
     /// OS tick (ms) of the last processed DATA_RDY; compared to skStaleThresholdMs.
@@ -247,6 +255,7 @@ private:
             DATA_RDY,
             START,
             STOP,
+            PROFILE,    ///< Beat-to-beat wanted changed: re-pick the register profile
         };
 
         Id id;

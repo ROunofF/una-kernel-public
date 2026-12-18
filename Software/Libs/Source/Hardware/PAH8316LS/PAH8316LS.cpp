@@ -140,6 +140,16 @@ bool PAH8316LS::enable(OperateMode mode)
     return sendCommandToQueue(cmd);
 }
 
+void PAH8316LS::enableBeatToBeat(bool enable)
+{
+    if (mBeatToBeatWanted.exchange(enable) == enable) {
+        return;
+    }
+    Cmd cmd {};
+    cmd.id = Cmd::Id::PROFILE;
+    sendCommandToQueue(cmd);
+}
+
 bool PAH8316LS::disable()
 {
     LOG_DEBUG("called\n");
@@ -237,6 +247,17 @@ void PAH8316LS::thread()
                 stop();
                 break;
 
+            case Cmd::Id::PROFILE:
+                // Restart a running PPG on the profile beat-to-beat now asks
+                // for. Touch-only runs no PPG, so its profile does not matter.
+                if (mStreaming && mMode != OperateMode::TouchOnly &&
+                    mHrvProfile != mBeatToBeatWanted.load()) {
+                    LOG_INFO("Switching to the %s profile\n", mBeatToBeatWanted.load() ? "HRV" : "HR");
+                    stop();
+                    start(mMode);
+                }
+                break;
+
             case Cmd::Id::DATA_RDY: {
                 // Process algorithms
                 pah_interrupt_handle();
@@ -326,23 +347,31 @@ void PAH8316LS::powerUp(OperateMode mode)
     mHrSession.close();
     mHrvSession.close();
 
+    // Beat-to-beat runs on PixArt's HRV profile; heart rate keeps running on
+    // the same samples
+    mHrvProfile = mBeatToBeatWanted.load();
+    const uint8_t ppgSetting = mHrvProfile ? PAH831X_PPG_REG_SETTING_3 : PAH831X_PPG_REG_SETTING_1;
+    const uint16_t watermark = mHrvProfile ? skHrvPpgWatermark : skPpgWatermark;
+    const uint16_t samplePeriod = mHrvProfile ? skHrvSamplePeriod : skSamplePeriod;
+    mHrvSession.setSampleRateHz(1000 / samplePeriod);
+
     #if defined(INTERRUPT_DRIVEN)
     pah831x_sensor_start(PAH831X_WORK_DRI , operateMode,
-                         PAH831X_PPG_REG_SETTING_1,
+                         ppgSetting,
                          PAH831X_ECG_REG_SETTING_IDLE,
-                         skPpgWatermark, (float)skSamplePeriod);
+                         watermark, (float)samplePeriod);
 #else
     pah831x_sensor_start(PAH831X_WORK_POLLING,
                          PAH831X_INIT_AUTO_MODE,
-                         PAH831X_PPG_REG_SETTING_1,
+                         ppgSetting,
                          PAH831X_ECG_REG_SETTING_IDLE,
-                         skPpgWatermark,50 );
+                         watermark, (float)samplePeriod);
 #endif
 
     mpIntPin->enableInt(true);
 
-    LOG_INFO("Started in mode %u, Expected accelerometer range %uG\n",
-            mode, (1 << (mHrSession.gSensorMode() + 1)));
+    LOG_INFO("Started in mode %u on the %s profile, Expected accelerometer range %uG\n",
+            mode, mHrvProfile ? "HRV" : "HR", (1 << (mHrSession.gSensorMode() + 1)));
 }
 
 void PAH8316LS::watchdogCheck()

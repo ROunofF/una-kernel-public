@@ -148,7 +148,8 @@ void Body::updateBodySensorMode()
 
     // RR_INTERVAL is deliberately left out of hrConsumed: a subscriber only
     // asks the chip to run the HRV algorithm on a PPG that something else
-    // already keeps running. The chip ignores the request while the PPG is off.
+    // already keeps running, on PixArt's HRV register profile while it is
+    // wanted. The chip ignores the request while the PPG is off.
     mBodySensor.enableBeatToBeat(mRrInterval.isActive());
 
     Sensor::Body::OperateMode newMode;

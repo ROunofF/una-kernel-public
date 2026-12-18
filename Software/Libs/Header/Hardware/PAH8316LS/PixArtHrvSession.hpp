@@ -6,11 +6,12 @@
  *          back the online R-R intervals.
  ******************************************************************************
  *
- * Runs on the PPG stream as the chip delivers it for heart rate (register
- * profile 1, 20 Hz, one channel). It never starts the PPG or changes the
- * register profile: PAH8316LS only feeds it while the PPG is already running
- * for a heart-rate consumer, so an RR_INTERVAL subscriber adds work to a
- * running source and never creates demand on its own.
+ * Runs on the PPG stream the heart-rate session also receives. While an
+ * RR_INTERVAL subscriber is active, PAH8316LS runs that PPG on PixArt's HRV
+ * register profile (3: 25 Hz, one green channel) instead of the heart-rate
+ * profile (1: 20 Hz); setSampleRateHz() tells the session which. It never
+ * starts the PPG: an RR_INTERVAL subscriber adds work to a running source
+ * and never creates demand on its own.
  *
  * PixArt documents the HRV library only through its header. The units of the
  * time argument and of the R-R value are taken as seconds and milliseconds,
@@ -65,9 +66,13 @@ public:
 
     bool isOpen() const { return mOpen; }
 
+    /// PPG sample rate the next session opens at (20 Hz HR profile, 25 Hz
+    /// HRV profile). Takes effect at the next open.
+    void setSampleRateHz(int rateHz) { mSampleRateHz = rateHz; }
+
 private:
-    /// Sample rate of the heart-rate register profile the session runs on
-    static constexpr int kSampleRateHz = 20;
+    /// Sample rate of the register profile the session runs on
+    int mSampleRateHz = 20;
     /// Largest gap between the time-point interval and the time between
     /// reports for the time points to be trusted, ms (two samples)
     static constexpr float kMaxPointMismatchMs = 100.0f;
@@ -143,6 +148,8 @@ private:
     void emitFirstPending(Beat (&out)[kMaxBeatsPerBatch], size_t &count);
     /// Log the window's counts and RMSSD both ways, then clear them
     void logWindowSummary(const char *why);
+    /// Log the algorithm's own view of the window (call before a reset or close)
+    void logVendorState(const char *why);
 };
 
 } // namespace Hardware

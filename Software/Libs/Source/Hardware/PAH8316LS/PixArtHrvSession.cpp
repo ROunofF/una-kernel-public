@@ -264,6 +264,15 @@ void PixArtHrvSession::logWindowSummary(const char *why)
     mPairs = 0;
 }
 
+void PixArtHrvSession::logVendorState(const char *why)
+{
+    LOG_INFO("%s at %d Hz: %d intervals, RMSSD %ld/1000, HR %d, avg HR %d, ready %d, noise %ld/1000, "
+             "RRI quality %ld/1000, stability %ld/1000\n",
+             why, mSampleRateHz, HHRVGetRRINum(), milli(HHRVGetRMSSD()), HHRVGetHR(), HHRVGetHRAvg(),
+             HHRVGetReadyFlag(), milli(HHRVGetNoiseRate()), milli(HHRVGetRRIQuality()),
+             milli(HHRVGetRRIStability()));
+}
+
 void PixArtHrvSession::close()
 {
     mOpenFailed = false;
@@ -272,6 +281,7 @@ void PixArtHrvSession::close()
         return;
     }
 
+    logVendorState("closing");
     logWindowSummary("closing");
     mOpen = false;
     HHRVClose();
@@ -286,8 +296,8 @@ void PixArtHrvSession::close()
 
 bool PixArtHrvSession::open(uint32_t startMs)
 {
-    const int size = HHRVGetMemorySize(0, kWindowSeconds, kSampleRateHz);
-    LOG_INFO("version %d, memory %d bytes at %d Hz, window %d s\n", HHRVGetVersion(), size, kSampleRateHz,
+    const int size = HHRVGetMemorySize(0, kWindowSeconds, mSampleRateHz);
+    LOG_INFO("version %d, memory %d bytes at %d Hz, window %d s\n", HHRVGetVersion(), size, mSampleRateHz,
              kWindowSeconds);
     if (size <= 0) {
         mOpenFailed = true;
@@ -336,7 +346,7 @@ bool PixArtHrvSession::open(uint32_t startMs)
 
 void PixArtHrvSession::restart(uint32_t startMs, Beat (&out)[kMaxBeatsPerBatch], size_t &count)
 {
-    LOG_INFO("window full: %d intervals, RMSSD %ld/1000\n", HHRVGetRRINum(), milli(HHRVGetRMSSD()));
+    logVendorState("window full");
     // Beats already reported belong to the old series: finish them first
     while (mPendingCount > 0) {
         emitFirstPending(out, count);
