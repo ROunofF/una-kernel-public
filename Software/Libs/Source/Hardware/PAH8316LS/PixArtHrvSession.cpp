@@ -10,6 +10,7 @@
 #include "Logger.h"
 
 #include "PixArtHrvSession.hpp"
+#include "WristMotion.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -30,6 +31,7 @@ long milli(float value)
 
 size_t PixArtHrvSession::process(uint32_t startMs, uint32_t endMs, const uint32_t *ppgData,
                                  uint32_t ppgLength, uint8_t channelNum,
+                                 const int16_t *accData, uint32_t accLength, float accRangeG,
                                  Beat (&out)[kMaxBeatsPerBatch])
 {
     if (ppgData == nullptr || ppgLength == 0 || channelNum == 0) {
@@ -55,6 +57,13 @@ size_t PixArtHrvSession::process(uint32_t startMs, uint32_t endMs, const uint32_
     }
 
     mFilter.onBatch(startMs, endMs);
+
+    // Wrist motion over this batch and the one before: a beat emitted now
+    // happened within about a second, so it falls inside one of the two
+    const float motionMg = WristMotion::levelMg(accData, accLength, accRangeG);
+    mMotionMg = (motionMg > mThisBatchMotionMg) ? motionMg : mThisBatchMotionMg;   // max(previous, this)
+    mThisBatchMotionMg = motionMg;
+    ++mMotionBuckets[WristMotion::bucket(motionMg)];
 
     // The driver stores signed samples in a uint32_t buffer (HRD reads it as
     // int32_t): cast through int32_t, or a negative sample becomes ~4e9.
@@ -111,22 +120,31 @@ size_t PixArtHrvSession::process(uint32_t startMs, uint32_t endMs, const uint32_
         mPrevReportMs = sampleMs;
         mPrevTimePoint = timePoint;
 
-        // The beat's coarse time: the algorithm's time point (s since open)
-        // if it is plausible, otherwise the report itself
+        // Where to look for the beat on the PPG. The algorithm's time point is
+        // no beat time (on the watch it is a running sum of its ramping RRI
+        // value), and its reports lag the pulse by an unknown, varying delay.
+        // Once a beat has been placed, the next one is predicted from it and
+        // the algorithm's interval and searched for narrowly, so every beat
+        // is timed on the same edge of the pulse. Until then, search most of
+        // a period around the report: the steepest edge in it is the pulse's
+        // systolic edge, whichever beat it belongs to.
         uint32_t anchorMs = sampleMs;
-        if (std::isfinite(timePoint) && timePoint >= 0.0f) {
-            const uint32_t pointAt = mT0Ms + static_cast<uint32_t>(std::lround(timePoint * 1000.0f));
-            const int32_t lag = static_cast<int32_t>(sampleMs - pointAt);
-            if (lag >= 0 && lag <= static_cast<int32_t>(kMaxAnchorLagMs)) {
-                anchorMs = pointAt;
-            }
+        uint32_t halfWindowMs = bootstrapHalfWindowMs(rawMs);
+        bool predicted = false;
+        if (mPrevBeatRefined && mPendingCount == 0 && rawMs > 0.0f) {
+            const float ahead = mPrevBeat.fractionMs + rawMs;
+            anchorMs = mPrevBeat.ms + static_cast<uint32_t>(static_cast<int32_t>(std::lround(ahead)));
+            halfWindowMs = kPredictedHalfWindowMs;
+            predicted = true;
         }
 
         if (mBeatsLogged < kBeatsLoggedAtInfo) {
             ++mBeatsLogged;
-            LOG_INFO("RRI %ld/1000, conf %d, time point %ld/1000, t %ld/1000, n %d -> %ld ms, lag %ld ms\n",
+            LOG_INFO("RRI %ld/1000, conf %d, time point %ld/1000, t %ld/1000, n %d -> %ld ms, "
+                     "anchor %ld ms back%s, motion %ld mg\n",
                      milli(rri), confidence, milli(timePoint), milli(t), HHRVGetRRINum(),
-                     static_cast<long>(rawMs), static_cast<long>(sampleMs - anchorMs));
+                     static_cast<long>(rawMs), static_cast<long>(static_cast<int32_t>(sampleMs - anchorMs)),
+                     predicted ? " (predicted)" : "", static_cast<long>(motionMg));
         } else {
             LOG_DEBUG("RRI %ld/1000, time point %ld/1000 -> %ld ms\n", milli(rri), milli(timePoint),
                       static_cast<long>(rawMs));
@@ -137,7 +155,7 @@ size_t PixArtHrvSession::process(uint32_t startMs, uint32_t endMs, const uint32_
         }
         Pending &pending = mPending[mPendingCount++];
         pending.anchorMs = anchorMs;
-        pending.halfWindowMs = searchHalfWindowMs(rawMs);
+        pending.halfWindowMs = halfWindowMs;
         pending.rawMs = rawMs;
         pending.confidence = confidence;
     }
@@ -145,18 +163,18 @@ size_t PixArtHrvSession::process(uint32_t startMs, uint32_t endMs, const uint32_
     return count;
 }
 
-uint32_t PixArtHrvSession::searchHalfWindowMs(float rawMs)
+uint32_t PixArtHrvSession::bootstrapHalfWindowMs(float rawMs)
 {
-    // Stay well inside half an interval, so the window never reaches the
-    // next or the previous pulse
+    // Most of a period, but short of half of it, so the window holds the
+    // edge of one pulse only
     if (rawMs <= 0.0f) {
-        return kRefineHalfWindowMs;
+        return kBootstrapHalfWindowMs;
     }
-    const uint32_t fromInterval = static_cast<uint32_t>(rawMs * 0.4f);
-    if (fromInterval < kMinRefineHalfWindowMs) {
-        return kMinRefineHalfWindowMs;
+    const uint32_t fromInterval = static_cast<uint32_t>(rawMs * 0.45f);
+    if (fromInterval < kMinBootstrapHalfWindowMs) {
+        return kMinBootstrapHalfWindowMs;
     }
-    return (fromInterval < kRefineHalfWindowMs) ? fromInterval : kRefineHalfWindowMs;
+    return (fromInterval < kBootstrapHalfWindowMs) ? fromInterval : kBootstrapHalfWindowMs;
 }
 
 float PixArtHrvSession::finishBeat(const Pending &pending, uint32_t &endMs)
@@ -237,12 +255,17 @@ void PixArtHrvSession::emitFirstPending(Beat (&out)[kMaxBeatsPerBatch], size_t &
         return;
     }
 
+    const bool moving = mMotionMg >= kMotionSuspectMg;
+    if (moving) {
+        ++mMotionFlagged;
+    }
+
     Beat &beat = out[count++];
     beat.rrMs            = interval.rrMs;
     beat.endMs           = endMs;
     beat.confidence      = pending.confidence;
     beat.discontinuity   = interval.discontinuity;
-    beat.artifactSuspect = interval.artifactSuspect;
+    beat.artifactSuspect = interval.artifactSuspect || moving;
 }
 
 void PixArtHrvSession::logWindowSummary(const char *why)
@@ -255,6 +278,14 @@ void PixArtHrvSession::logWindowSummary(const char *why)
              static_cast<unsigned long>(mRefinedCount), static_cast<unsigned long>(mUnrefinedCount),
              milli(rmssdRaw), milli(rmssdRefined), static_cast<unsigned long>(mPairs),
              mRefiner.polarityVotes());
+    LOG_INFO("%s: motion batches <5/<10/<20/<50/more mg: %lu/%lu/%lu/%lu/%lu; %lu beats flagged moving\n", why,
+             static_cast<unsigned long>(mMotionBuckets[0]), static_cast<unsigned long>(mMotionBuckets[1]),
+             static_cast<unsigned long>(mMotionBuckets[2]), static_cast<unsigned long>(mMotionBuckets[3]),
+             static_cast<unsigned long>(mMotionBuckets[4]), static_cast<unsigned long>(mMotionFlagged));
+    for (uint32_t &bucket : mMotionBuckets) {
+        bucket = 0;
+    }
+    mMotionFlagged = 0;
     mFromTimePoints = 0;
     mFromReportGaps = 0;
     mRefinedCount = 0;
@@ -337,6 +368,12 @@ bool PixArtHrvSession::open(uint32_t startMs)
     mRefiner.reset();
     mPrevBeatRefined = false;
     mHavePrevPair = false;
+    mThisBatchMotionMg = 0.0f;
+    mMotionMg = 0.0f;
+    for (uint32_t &bucket : mMotionBuckets) {
+        bucket = 0;
+    }
+    mMotionFlagged = 0;
     // The algorithm's confidence read 0 for every beat on the watch: don't
     // mark beats suspect on it until its scale is known
     mFilter.setMinConfidence(0);

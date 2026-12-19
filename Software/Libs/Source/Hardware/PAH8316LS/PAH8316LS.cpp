@@ -744,8 +744,10 @@ void PAH8316LS::processBeatToBeat(const BodySensorData_t &sd)
     }
 
     PixArtHrvSession::Beat beats[PixArtHrvSession::kMaxBeatsPerBatch];
+    const float accRangeG = static_cast<float>(1 << (mHrSession.gSensorMode() + 1));
     const size_t count = mHrvSession.process(sd.startTimestamp, sd.endTimestamp,
                                              sd.ppgData, sd.ppgLength, sd.channelNum,
+                                             sd.accData, sd.accLength, accRangeG,
                                              beats);
 
     if (mpCallback == nullptr) {

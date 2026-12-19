@@ -54,11 +54,15 @@ public:
      * @param   ppgData     channelNum * ppgLength samples, channels interleaved
      * @param   ppgLength   Samples per channel
      * @param   channelNum  Channels; only the first is used
+     * @param   accData     accLength x, y, z accelerometer triples for the batch
+     * @param   accLength   Accelerometer samples
+     * @param   accRangeG   Full scale of the accelerometer counts, +/- g
      * @param   out         Receives the beats the batch completed
      * @return  Number of beats written to out
      */
     size_t process(uint32_t startMs, uint32_t endMs, const uint32_t *ppgData,
                    uint32_t ppgLength, uint8_t channelNum,
+                   const int16_t *accData, uint32_t accLength, float accRangeG,
                    Beat (&out)[kMaxBeatsPerBatch]);
 
     /// End the session, if one is open, and release the algorithm's memory
@@ -77,25 +81,29 @@ private:
     /// reports for the time points to be trusted, ms (two samples)
     static constexpr float kMaxPointMismatchMs = 100.0f;
     /// Analysis window passed to HHRVGetMemorySize, s. The algorithm stops
-    /// reporting when its window is full, and each restart loses several
-    /// seconds of beats while it locks on again, so the window is long. In
-    /// the mode used here (first argument 0) the memory does not depend on
-    /// the window: about 3.7 KB at 20 Hz.
-    static constexpr int kWindowSeconds = 300;
+    /// reporting when its window is full, and each restart loses ~9 s of
+    /// beats while it locks on again (a reset does not avoid it), so the
+    /// window is long. In the mode used here (first argument 0) the memory
+    /// does not depend on the window: about 3.7 KB. Beat quality on the
+    /// watch did not change with the time since the window opened.
+    static constexpr int kWindowSeconds = 1800;
     /// Beats logged at INFO after each open, to check the units on a watch
     static constexpr uint32_t kBeatsLoggedAtInfo = 300;
     /// Refined beats logged at INFO after each open
     static constexpr uint32_t kRefineLoggedAtInfo = 30;
-    /// Search window around the algorithm's beat time, each side, ms: at
-    /// most this, and at least the minimum, within 0.4 of the interval
-    static constexpr uint32_t kRefineHalfWindowMs = 250;
-    static constexpr uint32_t kMinRefineHalfWindowMs = 100;
+    /// Search window around the report until a beat has been placed, each
+    /// side, ms: 0.45 of the interval, within these bounds
+    static constexpr uint32_t kBootstrapHalfWindowMs = 450;
+    static constexpr uint32_t kMinBootstrapHalfWindowMs = 150;
+    /// Search window around a beat predicted from the last one, each side,
+    /// ms: three samples at 25 Hz
+    static constexpr uint32_t kPredictedHalfWindowMs = 120;
+    /// Wrist motion at or above which a beat is marked ARTIFACT_SUSPECT, mg
+    /// of mean change between 50 Hz accelerometer samples (still: ~2-3 mg)
+    static constexpr float kMotionSuspectMg = 20.0f;
     /// Largest gap between the refined interval and the algorithm's for the
     /// refined one to be used, ms (one and a half samples)
     static constexpr float kMaxRefineMismatchMs = 75.0f;
-    /// Oldest algorithm time point still taken as the beat's time, ms behind
-    /// the report: the refiner keeps 6.4 s of samples
-    static constexpr uint32_t kMaxAnchorLagMs = 4000;
     /// Beats waiting for the samples that follow them
     static constexpr size_t kMaxPending = 4;
 
@@ -136,11 +144,15 @@ private:
     float    mSumSqRaw = 0.0f;
     float    mSumSqRefined = 0.0f;
     uint32_t mPairs = 0;
+    float    mThisBatchMotionMg = 0.0f;
+    float    mMotionMg = 0.0f;          ///< max of this batch and the one before
+    uint32_t mMotionBuckets[5] = {};
+    uint32_t mMotionFlagged = 0;
 
     bool open(uint32_t startMs);
     /// Start a new analysis window, after finishing the beats already reported
     void restart(uint32_t startMs, Beat (&out)[kMaxBeatsPerBatch], size_t &count);
-    static uint32_t searchHalfWindowMs(float rawMs);
+    static uint32_t bootstrapHalfWindowMs(float rawMs);
     /// Time one reported beat between samples; returns its interval (0 if
     /// it only marks a beat) and the beat's time in endMs
     float finishBeat(const Pending &pending, uint32_t &endMs);

@@ -159,6 +159,7 @@ add_executable(una-host-tests
     kernel/PhoneNotification_test.cpp
     kernel/PixArtRrFilter_test.cpp
     kernel/PpgBeatRefiner_test.cpp
+    kernel/WristMotion_test.cpp
     kernel/GuardPath_test.cpp
     kernel/HrSourceArbiter_test.cpp
     kernel/HrTracker_test.cpp
